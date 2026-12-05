@@ -935,8 +935,8 @@ def guided_main() -> None:
 # --------------------------------------------------------------------------- #
 def main() -> None:
     p = argparse.ArgumentParser(description="Lidl eBons herunterladen (Testskript)")
-    p.add_argument("--email", help="Lidl-E-Mail (sonst env LIDL_EMAIL / Promt)")
-    p.add_argument("--password", help="Lidl-Passwort (sonst env LIDL_PASSWORD / Promt)")
+    p.add_argument("--email", help="Lidl-E-Mail (sonst env LIDL_EMAIL / Prompt)")
+    p.add_argument("--password", help="Lidl-Passwort (sonst env LIDL_PASSWORD / Prompt)")
     p.add_argument("--out", type=Path, default=Path("bons"), help="Ausgabeordner (default: bons)")
     p.add_argument("--profile", type=Path, default=Path(".chrome-profile"),
                    help="Chrome-Profil für persistente Session")
