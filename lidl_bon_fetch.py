@@ -25,11 +25,17 @@ import socket
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
 import requests
+
+try:
+    from bs4 import BeautifulSoup
+except ImportError:
+    BeautifulSoup = None
 
 try:
     import websocket
@@ -377,13 +383,186 @@ def norm_ticket(t: dict) -> tuple[str | None, bool, dict]:
     return d.get("id"), bool(d.get("isHtml")), d
 
 
-def html_to_text(html: str) -> str:
-    try:
-        from bs4 import BeautifulSoup
+def receipt_lines(html: str) -> list[str]:
+    """Original zeilengetreue Bon-Texte (Spalten bleiben erhalten)."""
+    if not html:
+        return []
+    if BeautifulSoup is not None:
+        soup = BeautifulSoup(html, "html.parser")
+        pre = soup.find("pre")
+        raw = pre.get_text() if pre else soup.get_text("\n", strip=True)
+    else:
+        raw = re.sub(r"<[^>]+>", "", html)
+    return [line.rstrip() for line in raw.splitlines()]
 
-        return BeautifulSoup(html, "html.parser").get_text("\n", strip=True)
+
+def html_to_text(html: str) -> str:
+    return "\n".join(line for line in receipt_lines(html) if line.strip())
+
+
+def parse_amount(value: str) -> float:
+    value = value.strip().replace(" ", "")
+    if "," in value and "." in value:
+        value = value.replace(".", "").replace(",", ".")
+    elif "," in value:
+        value = value.replace(",", ".")
+    try:
+        return float(value)
+    except ValueError:
+        return 0.0
+
+
+def extract_total(html: str) -> float | None:
+    """Den tatsächlichen Betrag aus dem gedruckten Bon lesen (API liefert oft 0)."""
+    for line in receipt_lines(html):
+        if re.search(r"\b(zu zahlen|betrag|summe|gesamt|total)\b", line, re.I):
+            numbers = re.findall(r"\d+[.,]\d{2}", line)
+            if numbers:
+                return parse_amount(numbers[-1])
+    return None
+
+
+def parse_items(html: str) -> list[dict]:
+    """Artikel aus den data-*-Attributen des HTML-Bons extrahieren."""
+    if BeautifulSoup is None or not html:
+        return []
+    soup = BeautifulSoup(html, "html.parser")
+    lines = receipt_lines(html)
+    items: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for span in soup.find_all(attrs={"data-art-description": True}):
+        desc = (span.get("data-art-description") or "").strip()
+        unit_raw = (span.get("data-unit-price") or "").strip()
+        if not desc:
+            continue
+        key = (desc, unit_raw)
+        if key in seen:
+            continue
+        seen.add(key)
+        qty, amount = 1, parse_amount(unit_raw) if unit_raw else 0.0
+        for line in lines:
+            if desc in line:
+                m = re.search(r"(\d+[.,]\d{2})\s*x\s*(\d+)\s+(\d+[.,]\d{2})", line)
+                if m:
+                    qty = int(m.group(2))
+                    amount = parse_amount(m.group(3))
+                break
+        items.append({
+            "description": desc,
+            "unit_price": parse_amount(unit_raw) if unit_raw else 0.0,
+            "quantity": qty,
+            "amount": amount,
+            "tax_type": span.get("data-tax-type") or "",
+        })
+    return items
+
+
+def zugferd_xml(ticket: dict, total: float | None) -> bytes:
+    """Factur-X/ZUGFeRD-artige XML mit den Bondaten (Basic-Profil, vereinfacht)."""
+    ET.register_namespace("rsm", "urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100")
+    ET.register_namespace("ram", "urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100")
+    ET.register_namespace("udt", "urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100")
+    ns = {
+        "rsm": "urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100",
+        "ram": "urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100",
+        "udt": "urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100",
+    }
+    root = ET.Element("{%s}CrossIndustryInvoice" % ns["rsm"])
+    ctx = ET.SubElement(root, "{%s}ExchangedDocumentContext" % ns["rsm"])
+    ET.SubElement(
+        ET.SubElement(ctx, "{%s}GuidelineSpecifiedDocumentContextParameter" % ns["ram"]),
+        "{%s}ID" % ns["ram"],
+    ).text = "urn:factur-x.eu:1p0:basic"
+    doc = ET.SubElement(root, "{%s}ExchangedDocument" % ns["rsm"])
+    ET.SubElement(doc, "{%s}ID" % ns["ram"]).text = str(ticket.get("id", ""))
+    ET.SubElement(doc, "{%s}TypeCode" % ns["ram"]).text = "380"
+    issue = ET.SubElement(doc, "{%s}IssueDateTime" % ns["ram"])
+    ET.SubElement(issue, "{%s}DateTimeString" % ns["udt"], {"format": "102"}).text = (
+        re.sub(r"\D", "", str(ticket.get("date", "")))[:14] or "20230101000000"
+    )
+
+    trans = ET.SubElement(root, "{%s}SupplyChainTradeTransaction" % ns["rsm"])
+    agr = ET.SubElement(trans, "{%s}ApplicableHeaderTradeAgreement" % ns["rsm"])
+    seller = ET.SubElement(agr, "{%s}SellerTradeParty" % ns["rsm"])
+    ET.SubElement(seller, "{%s}Name" % ns["ram"]).text = "Lidl"
+    store = ticket.get("store") if isinstance(ticket.get("store"), dict) else {}
+    if store.get("name"):
+        seller.find("{%s}Name" % ns["ram"]).text = f"Lidl {store['name']}"
+    postal = ET.SubElement(seller, "{%s}PostalTradeAddress" % ns["ram"])
+    for tag, value in (
+        ("PostcodeCode", store.get("postalCode") or ""),
+        ("CityName", store.get("locality") or ""),
+        ("StreetName", store.get("address") or ""),
+        ("CountryID", "DE"),
+    ):
+        ET.SubElement(postal, "{%s}%s" % (ns["ram"], tag)).text = value
+
+    settlement = ET.SubElement(trans, "{%s}ApplicableHeaderTradeSettlement" % ns["rsm"])
+    ET.SubElement(settlement, "{%s}InvoiceCurrencyCode" % ns["ram"]).text = "EUR"
+    summation = ET.SubElement(
+        settlement, "{%s}ApplicableTradeSettlementHeaderMonetarySummation" % ns["ram"]
+    )
+    grand = total if total is not None else float(ticket.get("totalAmount") or 0)
+    for tag, value in (("GrandTotalAmount", grand), ("DuePayableAmount", grand)):
+        el = ET.SubElement(summation, "{%s}%s" % (ns["ram"], tag))
+        el.text = f"{value:.2f}"
+        el.set("currencyID", "EUR")
+
+    for item in parse_items(ticket.get("htmlPrintedReceipt") or ""):
+        line = ET.SubElement(trans, "{%s}IncludedSupplyChainTradeLineItem" % ns["rsm"])
+        agreed = ET.SubElement(
+            line, "{%s}AssociatedDocumentLineDocument" % ns["ram"]
+        )
+        ET.SubElement(agreed, "{%s}LineID" % ns["ram"]).text = item["description"][:30]
+        trade = ET.SubElement(line, "{%s}SpecifiedTradeProduct" % ns["ram"])
+        ET.SubElement(trade, "{%s}Name" % ns["ram"]).text = item["description"]
+
+    ET.indent(root, space="  ")
+    return ('<?xml version="1.0" encoding="UTF-8"?>\n'
+            + ET.tostring(root, encoding="unicode")).encode("utf-8")
+
+
+def write_pdf(path: Path, ticket: dict, total: float | None) -> None:
+    """Bon als PDF rendern und Factur-X-XML einbetten (ZUGFeRD-artig)."""
+    try:
+        from reportlab.lib.pagesizes import A4
+        from reportlab.pdfgen import canvas
     except ImportError:
-        return re.sub(r"<[^>]+>", "\n", html)
+        raise RuntimeError("Für PDF-Export wird reportlab benötigt.")
+
+    lines = receipt_lines(ticket.get("htmlPrintedReceipt") or "")
+    c = canvas.Canvas(str(path), pagesize=A4)
+    width, height = A4
+    c.setTitle(f"Lidl Kassenbon {ticket.get('id', '')}")
+    c.setAuthor("Lidl")
+    font, size, leading = "Courier", 8, 9.5
+    y = height - 38
+    for line in lines:
+        if y < 35:
+            c.showPage()
+            y = height - 38
+        c.setFont(font, size)
+        c.drawString(35, y, line[:115])
+        y -= leading
+    if total is not None:
+        c.setFont("Courier-Bold", 9)
+        c.drawString(35, y - 4, f"Gesamtbetrag: {total:.2f} EUR")
+    c.save()
+
+    try:
+        from pypdf import PdfWriter
+
+        writer = PdfWriter(clone_from=str(path))
+        writer.add_attachment("factur-x.xml", zugferd_xml(ticket, total))
+        with open(path, "wb") as fh:
+            writer.write(fh)
+    except Exception as exc:
+        print(f"   (!) XML-Einbettung nicht möglich: {exc}")
+
+
+def receipt_exists(receipts: Path, rid: str) -> bool:
+    """Egal in welchem Format – Hauptsache, der Bon ist lokal vorhanden."""
+    return any(receipts.glob(f"{rid}.*"))
 
 
 def download(
@@ -392,13 +571,16 @@ def download(
     limit: int,
     only_html: bool,
     skip_existing: bool = False,
+    fmt: str | None = None,
 ) -> None:
+    """fmt=None -> JSON+HTML+TXT (klassische CLI), sonst nur das gewählte Format."""
     print("[*] Lade Ticketliste ...")
     tickets = fetch_tickets(s)
     print(f"[+] {len(tickets)} Einkäufe in der Historie gefunden.")
 
     receipts = out / "receipts"
     receipts.mkdir(parents=True, exist_ok=True)
+    formats = [fmt] if fmt else ["json", "html", "txt"]
 
     saved = skipped = errors = 0
     for i, t in enumerate(tickets, 1):
@@ -409,7 +591,7 @@ def download(
         if only_html and not has_html:
             skipped += 1
             continue
-        if skip_existing and (receipts / f"{rid}.json").exists():
+        if skip_existing and receipt_exists(receipts, rid):
             skipped += 1
             continue
         if limit and saved >= limit:
@@ -428,19 +610,32 @@ def download(
                 errors += 1
                 continue
             data = r.json()
-            (receipts / f"{rid}.json").write_text(
-                json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-            )
             ticket = data.get("ticket", data)
             printed = ticket.get("htmlPrintedReceipt") or ""
-            extra = ""
-            if printed:
-                (receipts / f"{rid}.html").write_text(printed, encoding="utf-8")
-                (receipts / f"{rid}.txt").write_text(html_to_text(printed), encoding="utf-8")
-                extra = " + HTML/TXT"
-            total = ticket.get("totalAmount", meta.get("totalAmount", "?"))
+            total = extract_total(printed)
+            if total is None and ticket.get("totalAmount"):
+                total = float(ticket["totalAmount"])
             date = str(ticket.get("date", meta.get("date", "?")))[:10]
-            print(f"OK ({date}, {total} EUR{extra})")
+
+            written: list[str] = []
+            if "json" in formats:
+                (receipts / f"{rid}.json").write_text(
+                    json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+                written.append("JSON")
+            if "html" in formats and printed:
+                (receipts / f"{rid}.html").write_text(printed, encoding="utf-8")
+                written.append("HTML")
+            if "txt" in formats and printed:
+                (receipts / f"{rid}.txt").write_text(html_to_text(printed), encoding="utf-8")
+                written.append("TXT")
+            if "pdf" in formats and printed:
+                write_pdf(receipts / f"{rid}.pdf", ticket, total)
+                written.append("PDF")
+
+            amount = f"{total:.2f} EUR" if total is not None else "Betrag ?"
+            extra = " + " + "/".join(written) if written else ""
+            print(f"OK ({date}, {amount}{extra})")
             saved += 1
         except Exception as e:
             print(f"Fehler: {e}")
@@ -454,7 +649,9 @@ def download(
     print(f"[✓] Ausgabe: {out.resolve()}")
 
 
-def download_single_urls(cdp: CDP, s: requests.Session, out: Path, urls: list[str]) -> None:
+def download_single_urls(
+    cdp: CDP, s: requests.Session, out: Path, urls: list[str], fmt: str | None = None
+) -> None:
     """Falls direkte purchase-detail-Links (mit ?t=...) vorliegen."""
     single = out / "single"
     single.mkdir(parents=True, exist_ok=True)
@@ -469,9 +666,14 @@ def download_single_urls(cdp: CDP, s: requests.Session, out: Path, urls: list[st
         token = urlparse(url).query
         m = re.search(r"(?:^|&)t=([^&]+)", token)
         name = (m.group(1) if m else f"url{i}")[:60]
-        (single / f"{name}.html").write_text(html, encoding="utf-8")
-        (single / f"{name}.txt").write_text(text, encoding="utf-8")
-        print(f"[+] gespeichert: {single / (name + '.txt')}")
+        if fmt in (None, "html"):
+            (single / f"{name}.html").write_text(html, encoding="utf-8")
+        if fmt in (None, "txt"):
+            (single / f"{name}.txt").write_text(text, encoding="utf-8")
+        if fmt == "pdf":
+            ticket = {"id": name, "date": "", "htmlPrintedReceipt": html}
+            write_pdf(single / f"{name}.pdf", ticket, extract_total(html))
+        print(f"[+] gespeichert: {single / (name + ('.pdf' if fmt == 'pdf' else '.txt'))}")
         print("   Vorschau: " + " | ".join(text.splitlines()[:5])[:200])
 
 
@@ -587,20 +789,55 @@ def setup_output_dir(cfg: dict) -> None:
     print(f"[+] Speicherort gespeichert: {path}")
 
 
+EXPORT_FORMATS = {"1": "pdf", "2": "json", "3": "html", "4": "txt"}
+FORMAT_NAMES = {"pdf": "PDF (mit eingebetteten Daten)", "json": "JSON",
+                "html": "HTML", "txt": "TXT"}
+
+
+def effective_output_dir(cfg: dict) -> Path:
+    return Path(cfg.get("output_dir") or default_download_dir()).expanduser()
+
+
+def effective_format(cfg: dict) -> str:
+    return cfg.get("export_format") or "pdf"
+
+
+def count_receipts(out: Path) -> int:
+    receipts = out / "receipts"
+    if not receipts.is_dir():
+        return 0
+    return len({p.stem for p in receipts.iterdir() if p.is_file()})
+
+
 def print_guided_header(cfg: dict) -> None:
     email = cfg.get("email") or "– noch nicht eingerichtet"
-    out = cfg.get("output_dir") or str(default_download_dir()) + " (Standard)"
+    out = effective_output_dir(cfg)
+    default_note = "" if cfg.get("output_dir") else " (Standard)"
+    fmt = effective_format(cfg)
     pw = "gespeichert" if read_password(cfg.get("email"), cfg) else "fehlt"
-    count = 0
-    if cfg.get("output_dir"):
-        count = len(list((Path(cfg["output_dir"]) / "receipts").glob("*.json")))
     print("\n" + "=" * 56)
     print("  Lidl eBons – geführter Modus")
     print("=" * 56)
     print(f"  Konto:       {email}")
     print(f"  Passwort:    {pw}")
-    print(f"  Speicherort: {out}")
-    print(f"  Bons lokal:  {count}")
+    print(f"  Speicherort: {out}{default_note}")
+    print(f"  Export:      {FORMAT_NAMES.get(fmt, fmt)}"
+          + ("" if cfg.get("export_format") else " (Standard)"))
+    print(f"  Bons lokal:  {count_receipts(out)}")
+
+
+def setup_export_format(cfg: dict) -> None:
+    current = effective_format(cfg)
+    print("\n  Export-Format wählen:")
+    for key, name in (("1", "pdf"), ("2", "json"), ("3", "html"), ("4", "txt")):
+        marker = " ← aktuell" if EXPORT_FORMATS[key] == current else ""
+        print(f"    {key}) {FORMAT_NAMES[name]}{marker}")
+    choice = ask_choice("Auswahl (Enter = PDF)", set(EXPORT_FORMATS) | {""})
+    if not choice:
+        choice = "1"
+    cfg["export_format"] = EXPORT_FORMATS[choice]
+    save_config(cfg)
+    print(f"[+] Export-Format gespeichert: {FORMAT_NAMES[cfg['export_format']]}")
 
 
 def setup_menu(cfg: dict) -> None:
@@ -608,14 +845,17 @@ def setup_menu(cfg: dict) -> None:
         print("\n  --- Erste Einrichtung ---")
         print("  1) Account einrichten (E-Mail & Passwort)")
         print("  2) Speicherort für eBons festlegen")
+        print("  3) Export-Format wählen")
         print("  0) Zurück")
-        choice = ask_choice("Auswahl", {"0", "1", "2"})
+        choice = ask_choice("Auswahl", {"0", "1", "2", "3"})
         if choice == "0":
             return
         if choice == "1":
             setup_account(cfg)
         elif choice == "2":
             setup_output_dir(cfg)
+        elif choice == "3":
+            setup_export_format(cfg)
 
 
 def guided_ready(cfg: dict) -> bool:
@@ -623,23 +863,27 @@ def guided_ready(cfg: dict) -> bool:
     if not email or not read_password(email, cfg):
         print("\n(!) Bitte zuerst unter 'Erste Einrichtung' einen Account einrichten.")
         return False
-    if not cfg.get("output_dir"):
-        print("\n(!) Bitte zuerst unter 'Erste Einrichtung' den Speicherort festlegen.")
-        return False
     return True
 
 
 def run_guided_fetch(cfg: dict, all_bons: bool) -> None:
     email = cfg["email"]
     password = read_password(email, cfg)
-    out = Path(cfg["output_dir"]).expanduser()
+    out = effective_output_dir(cfg)
+    fmt = effective_format(cfg)
     out.mkdir(parents=True, exist_ok=True)
     profile = Path(cfg.get("profile_dir") or DEFAULT_PROFILE)
     profile.mkdir(parents=True, exist_ok=True)
     headful = bool(cfg.get("headful", bool(os.environ.get("DISPLAY"))))
 
+    # Beim ersten Lauf die Default-Einstellungen übernehmen
+    if not cfg.get("output_dir") or not cfg.get("export_format"):
+        cfg["output_dir"] = str(out)
+        cfg["export_format"] = fmt
+        save_config(cfg)
+
     mode = "ALLE Kassenbons" if all_bons else "nur NEUE Kassenbons"
-    print(f"\n[*] Modus: {mode}")
+    print(f"\n[*] Modus: {mode} | Format: {FORMAT_NAMES.get(fmt, fmt)} | Pfad: {out}")
     print(f"[*] Starte Chrome ({'sichtbar' if headful else 'headless'}) ...")
     port = free_port()
     proc = start_chrome(find_chrome(), profile, headful, port)
@@ -648,7 +892,8 @@ def run_guided_fetch(cfg: dict, all_bons: bool) -> None:
         try:
             login(cdp, lambda: email, lambda: password, headful, out / "debug")
             s = session_from_browser(cdp)
-            download(s, out, limit=0, only_html=False, skip_existing=not all_bons)
+            download(s, out, limit=0, only_html=False,
+                     skip_existing=not all_bons, fmt=fmt)
         finally:
             cdp.close()
     finally:
@@ -699,6 +944,8 @@ def main() -> None:
                    help="Chrome-Fenster anzeigen (bei CAPTCHA / externem Login nötig)")
     p.add_argument("--limit", type=int, default=0, help="Nur N Bons laden (0 = alle)")
     p.add_argument("--only-html", action="store_true", help="Nur Bons mit HTML-Druck laden")
+    p.add_argument("--format", choices=("pdf", "json", "html", "txt"), default=None,
+                   help="Exportformat (default: JSON+HTML+TXT wie bisher)")
     p.add_argument("--url", action="append", default=[], metavar="URL",
                    help="Direkte purchase-detail-URL(s) statt API (mehrfach möglich)")
     p.add_argument("--check", action="store_true",
@@ -748,9 +995,9 @@ def main() -> None:
                 return
 
             if args.url:
-                download_single_urls(cdp, s, args.out, args.url)
+                download_single_urls(cdp, s, args.out, args.url, fmt=args.format)
             else:
-                download(s, args.out, args.limit, args.only_html)
+                download(s, args.out, args.limit, args.only_html, fmt=args.format)
         finally:
             cdp.close()
     finally:

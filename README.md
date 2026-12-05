@@ -2,7 +2,8 @@
 
 Ein einzelnes Python-3-Skript mit **geführtem Menü**, das mit deinen Lidl-Zugangsdaten die
 digitalen Kassenbons aus `https://www.lidl.de/mre/purchase-history` lädt. Kein venv,
-kein Selenium – nur `requests` + `websocket-client` + `keyring` und eine lokale Chrome-Installation.
+kein Selenium – nur `requests`, `websocket-client`, `keyring`, `reportlab` und `pypdf`
+sowie eine lokale Chrome-Installation.
 
 ## Voraussetzungen
 
@@ -11,7 +12,8 @@ kein Selenium – nur `requests` + `websocket-client` + `keyring` und eine lokal
 - Pakete (auf diesem System bereits installiert):
 
 ```bash
-python3 -m pip install --break-system-packages requests websocket-client beautifulsoup4 keyring
+python3 -m pip install --break-system-packages \
+  requests websocket-client beautifulsoup4 keyring reportlab pypdf
 ```
 
 ## Start (geführt)
@@ -20,7 +22,7 @@ python3 -m pip install --break-system-packages requests websocket-client beautif
 python3 lidl_bon_fetch.py
 ```
 
-Du bekommst folgendes Menü:
+ Menü:
 
 ```
 1) Erste Einrichtung
@@ -31,22 +33,38 @@ Du bekommst folgendes Menü:
 
 **Erste Einrichtung**
 
-- `1) Account einrichten` – E-Mail und Passwort eingeben. Die E-Mail landet in
+- `1) Account einrichten` – E-Mail und Passwort. E-Mail liegt in
   `~/.config/lidl-plus/config.json` (chmod 600), das Passwort im **System-Keyring**.
   Falls kein Keyring verfügbar ist, wird es mit chmod 600 in der config gespeichert
-  (mit Warnhinweis).
-- `2) Speicherort für eBons festlegen` – freier Dateipfad; mit Enter übernimmst du den
-  Standard `/home/<user>/Downloads` (bzw. den XDG-Downloadordner).
+  (mit Warnhinweis). **Das ist der einzige Schritt, der zwingend nötig ist.**
+- `2) Speicherort für eBons festlegen` – optional. Ohne Einstellung wird automatisch
+  der Downloadordner (`~/Downloads`, bzw. XDG-Downloadordner) verwendet.
+- `3) Export-Format wählen` – optional. Zur Auswahl: **PDF (Standard)**, JSON, HTML, TXT.
 
-**Alle Kassenbons abrufen** lädt die komplette Historie erneut und überschreibt vorhandene
-Dateien. **Neue Kassenbons abrufen** überspringt Bons, die lokal schon als `<id>.json`
-vorliegen.
+Der erste Abruf übernimmt die Default-Einstellungen automatisch und speichert sie.
 
-Beim ersten Abruf öffnet sich Chrome (sichtbar, falls ein Display vorhanden ist – sonst
-headless). Die Session bleibt in `~/.local/share/lidl-plus/chrome-profile` erhalten,
-sodass spätere Läufe meist ohne erneuten Login auskommen. Falls Lidl einen
-Bestätigungscode per E-Mail/SMS verlangt, fragt das Skript in der Konsole danach.
-Bei CAPTCHA oder Google-/Apple-Login einfach im sichtbaren Fenster anmelden.
+**Alle Kassenbons abrufen** lädt die komplette Historie neu. **Neue Kassenbons abrufen**
+überspringt Bons, die lokal schon in irgendeinem Format als `<id>.*` vorhanden sind.
+
+Beim Abruf öffnet sich Chrome (sichtbar, falls ein Display vorhanden ist – sonst headless).
+Die Session bleibt in `~/.local/share/lidl-plus/chrome-profile` erhalten, sodass spätere
+Läufe meist ohne erneuten Login auskommen. Falls Lidl einen Bestätigungscode per E-Mail/SMS
+verlangt, fragt das Skript in der Konsole danach. Bei CAPTCHA oder Google-/Apple-Login
+einfach im sichtbaren Fenster anmelden.
+
+## Beträge
+
+Die API liefert bei vielen Bons `totalAmount = 0`. Das Skript liest den tatsächlichen
+Betrag daher aus dem gedruckten Bon (`zu zahlen` / `Betrag` / `Summe`) und zeigt ihn
+beim Abruf an. Für den PDF-Export wird er zusätzlich in die eingebettete XML übernommen.
+
+## PDF / ZUGFeRD
+
+Beim Exportformat **PDF** wird der Bon mit `reportlab` als monospace-formatierte PDF
+gerendert und mit `pypdf` eine `factur-x.xml` eingebettet. Die XML enthält Document-ID,
+Datum, Verkäufer/Filiale, Gesamtbetrag und die erkannten Artikel – im Stil eines
+ZUGFeRD/Factur-X-Basic-Dokuments. **Hinweis:** Das ist eine pragmatische Umsetzung
+(„PDF mit eingebetteten Daten"), keine offiziell zertifizierte ZUGFeRD-Rechnung.
 
 ## Klassische CLI (Expertenmodus)
 
@@ -58,7 +76,8 @@ export LIDL_PASSWORD="dein-passwort"
 
 python3 lidl_bon_fetch.py --check      # nur Login + API prüfen
 python3 lidl_bon_fetch.py --limit 3    # erste 3 Bons laden
-python3 lidl_bon_fetch.py --only-html  # alle Bons mit digitalem Bon
+python3 lidl_bon_fetch.py --format pdf # nur PDFs
+python3 lidl_bon_fetch.py --only-html  # nur Bons mit digitalem Bon
 ```
 
 | Option | Bedeutung |
@@ -69,6 +88,7 @@ python3 lidl_bon_fetch.py --only-html  # alle Bons mit digitalem Bon
 | `--headful` | Chromefenster anzeigen |
 | `--limit N` | Nur die ersten N Bons laden |
 | `--only-html` | Nur Bons mit digitalem HTML-Bon |
+| `--format {pdf,json,html,txt}` | Exportformat; ohne Angabe JSON+HTML+TXT |
 | `--check` | Nur Login + API-Test |
 | `--url URL` | Direkte purchase-detail-URL(s), mehrfach angebbar |
 | `--chrome PATH` | Chrome-Binary explizit angeben |
@@ -80,8 +100,7 @@ python3 lidl_bon_fetch.py \
   --url 'https://www.lidl.de/mre/purchase-detail?client_id=GermanyEcommerceClient&country_code=de&language=de-DE&t=DEIN_TOKEN'
 ```
 
-Die gerenderten Seiten werden als `.html` und `.txt` unter `<Ausgabeordner>/single/`
-gespeichert.
+Die gerenderten Seiten werden unter `<Ausgabeordner>/single/` gespeichert.
 
 ## Ausgabe
 
@@ -89,13 +108,14 @@ gespeichert.
 <Speicherort>/
 ├── tickets.json              # Rohliste aller Einkäufe aus der API
 └── receipts/
-    ├── <id>.json             # komplette API-Antwort je Bon
-    ├── <id>.html             # gedruckter Kassenbon (falls vorhanden)
+    ├── <id>.pdf              # Standard: Bon-PDF mit factur-x.xml
+    ├── <id>.json             # komplette API-Antwort
+    ├── <id>.html             # gedruckter Kassenbon
     └── <id>.txt              # daraus extrahierter Text
 ```
 
-Bei Fehlern wird die letzte Login-Seite nach `<Speicherort>/debug/login_failed.html`
-geschrieben.
+Je nach gewähltem Format wird nur die passende Datei geschrieben. Bei Fehlern landet die
+letzte Login-Seite in `<Speicherort>/debug/login_failed.html`.
 
 ## Technischer Ablauf
 
