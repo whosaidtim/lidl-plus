@@ -2,15 +2,12 @@
 
 ## Voraussetzungen
 
-- Python 3 und Google Chrome
-- Folgende Pakete (auf dem Entwicklungssystem bereits installiert):
+Python 3 und Google Chrome. Pakete installieren:
 
 ```bash
 python3 -m pip install --break-system-packages \
   requests websocket-client beautifulsoup4 keyring reportlab pypdf
 ```
-
-Kein virtuelles Environment, kein Selenium und kein chromedriver nötig.
 
 ## Erste Einrichtung
 
