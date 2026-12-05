@@ -1,0 +1,4 @@
+.chrome-profile/
+bons/
+__pycache__/
+*.pyc
