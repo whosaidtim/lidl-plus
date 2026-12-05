@@ -121,7 +121,7 @@ def find_chrome() -> str:
         shutil.which("google-chrome"),
         shutil.which("chromium"),
         shutil.which("chromium-browser"),
-        "/home/timxllr/.local/bin/google-chrome",
+        str(Path.home() / ".local" / "bin" / "google-chrome"),
         "/usr/bin/google-chrome",
     ]
     for path in candidates:

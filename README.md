@@ -7,7 +7,14 @@
 ![License](https://img.shields.io/badge/license-personal--use-lightgrey)
 ![Status](https://img.shields.io/badge/status-public-green)
 
-**Digitale Kassenbons von lidl.de automatisch herunterladen – geführt, silent und als PDF.**
+<img src="docs/00-hero.png" alt="Lidl eBons – digitale Kassenbons automatisch herunterladen" width="900">
+
+**Das macht das Skript:** Es meldet sich einmal mit deinem Lidl-Konto an, liest deine
+gesamte Bon-Historie aus und speichert jeden digitalen Kassenbon lokal – auf Wunsch als
+PDF mit eingebetteten Daten. Die Anmeldung erfolgt über ein kleines Menü; danach bleibt
+die Session gespeichert und der Abruf läuft **ohne Browserfenster** im Hintergrund.
+Der tatsächliche Betrag wird aus dem Bon gelesen, und „Neue Kassenbons" lädt nur die
+noch nicht vorhandenen Bons.
 
 </div>
 
