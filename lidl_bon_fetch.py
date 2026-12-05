@@ -386,7 +386,13 @@ def html_to_text(html: str) -> str:
         return re.sub(r"<[^>]+>", "\n", html)
 
 
-def download(s: requests.Session, out: Path, limit: int, only_html: bool) -> None:
+def download(
+    s: requests.Session,
+    out: Path,
+    limit: int,
+    only_html: bool,
+    skip_existing: bool = False,
+) -> None:
     print("[*] Lade Ticketliste ...")
     tickets = fetch_tickets(s)
     print(f"[+] {len(tickets)} Einkäufe in der Historie gefunden.")
@@ -401,6 +407,9 @@ def download(s: requests.Session, out: Path, limit: int, only_html: bool) -> Non
             skipped += 1
             continue
         if only_html and not has_html:
+            skipped += 1
+            continue
+        if skip_existing and (receipts / f"{rid}.json").exists():
             skipped += 1
             continue
         if limit and saved >= limit:
@@ -464,6 +473,216 @@ def download_single_urls(cdp: CDP, s: requests.Session, out: Path, urls: list[st
         (single / f"{name}.txt").write_text(text, encoding="utf-8")
         print(f"[+] gespeichert: {single / (name + '.txt')}")
         print("   Vorschau: " + " | ".join(text.splitlines()[:5])[:200])
+
+
+# --------------------------------------------------------------------------- #
+# Geführter Modus: Konfiguration + Menü
+# --------------------------------------------------------------------------- #
+CONFIG_DIR = Path.home() / ".config" / "lidl-plus"
+CONFIG_FILE = CONFIG_DIR / "config.json"
+KEYRING_SERVICE = "lidl-plus"
+DEFAULT_PROFILE = Path.home() / ".local" / "share" / "lidl-plus" / "chrome-profile"
+
+
+def default_download_dir() -> Path:
+    """XDG-Downloadordner, sonst ~/Downloads."""
+    try:
+        p = Path(subprocess.check_output(
+            ["xdg-user-dir", "DOWNLOAD"], text=True
+        ).strip()).expanduser()
+        if p and p != Path.home():
+            return p
+    except Exception:
+        pass
+    return Path.home() / "Downloads"
+
+
+def load_config() -> dict:
+    try:
+        if CONFIG_FILE.exists():
+            return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return {}
+
+
+def save_config(cfg: dict) -> None:
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    CONFIG_FILE.write_text(
+        json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    os.chmod(CONFIG_FILE, 0o600)
+
+
+def read_password(email: str | None, cfg: dict) -> str | None:
+    if email:
+        try:
+            import keyring
+
+            pw = keyring.get_password(KEYRING_SERVICE, email)
+            if pw:
+                return pw
+        except Exception:
+            pass
+    return cfg.get("password") or None
+
+
+def store_password(email: str, password: str, cfg: dict) -> None:
+    cfg.pop("password", None)
+    try:
+        import keyring
+
+        keyring.set_password(KEYRING_SERVICE, email, password)
+        if keyring.get_password(KEYRING_SERVICE, email) == password:
+            print("[+] Passwort im System-Keyring gespeichert.")
+            return
+    except Exception:
+        pass
+    cfg["password"] = password
+    print("(!) Keyring nicht nutzbar – Passwort in config.json (chmod 600) gespeichert.")
+
+
+def ask(prompt: str, default: str = "") -> str:
+    suffix = f" [{default}]" if default else ""
+    return input(f"{prompt}{suffix}: ").strip() or default
+
+
+def ask_choice(prompt: str, valid: set[str]) -> str:
+    while True:
+        value = input(f"{prompt}: ").strip()
+        if value in valid:
+            return value
+        print(f"  Bitte eine Zahl aus {', '.join(sorted(valid))} eingeben.")
+
+
+def setup_account(cfg: dict) -> None:
+    email = ask("Lidl-E-Mail", cfg.get("email", ""))
+    if "@" not in email:
+        print("(!) Das sieht nicht wie eine E-Mail-Adresse aus.")
+        return
+    password = getpass.getpass("Lidl-Passwort (Eingabe bleibt unsichtbar): ")
+    if not password:
+        print("(!) Kein Passwort eingegeben.")
+        return
+    cfg["email"] = email
+    store_password(email, password, cfg)
+    save_config(cfg)
+    print(f"[+] Account gespeichert: {email}")
+
+
+def setup_output_dir(cfg: dict) -> None:
+    current = cfg.get("output_dir") or str(default_download_dir())
+    value = ask("Speicherort für eBons (Enter = Standard: Downloads)", current)
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = Path.cwd() / path
+    path = path.resolve()
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(f"(!) Ordner kann nicht erstellt werden: {exc}")
+        return
+    cfg["output_dir"] = str(path)
+    save_config(cfg)
+    print(f"[+] Speicherort gespeichert: {path}")
+
+
+def print_guided_header(cfg: dict) -> None:
+    email = cfg.get("email") or "– noch nicht eingerichtet"
+    out = cfg.get("output_dir") or str(default_download_dir()) + " (Standard)"
+    pw = "gespeichert" if read_password(cfg.get("email"), cfg) else "fehlt"
+    count = 0
+    if cfg.get("output_dir"):
+        count = len(list((Path(cfg["output_dir"]) / "receipts").glob("*.json")))
+    print("\n" + "=" * 56)
+    print("  Lidl eBons – geführter Modus")
+    print("=" * 56)
+    print(f"  Konto:       {email}")
+    print(f"  Passwort:    {pw}")
+    print(f"  Speicherort: {out}")
+    print(f"  Bons lokal:  {count}")
+
+
+def setup_menu(cfg: dict) -> None:
+    while True:
+        print("\n  --- Erste Einrichtung ---")
+        print("  1) Account einrichten (E-Mail & Passwort)")
+        print("  2) Speicherort für eBons festlegen")
+        print("  0) Zurück")
+        choice = ask_choice("Auswahl", {"0", "1", "2"})
+        if choice == "0":
+            return
+        if choice == "1":
+            setup_account(cfg)
+        elif choice == "2":
+            setup_output_dir(cfg)
+
+
+def guided_ready(cfg: dict) -> bool:
+    email = cfg.get("email")
+    if not email or not read_password(email, cfg):
+        print("\n(!) Bitte zuerst unter 'Erste Einrichtung' einen Account einrichten.")
+        return False
+    if not cfg.get("output_dir"):
+        print("\n(!) Bitte zuerst unter 'Erste Einrichtung' den Speicherort festlegen.")
+        return False
+    return True
+
+
+def run_guided_fetch(cfg: dict, all_bons: bool) -> None:
+    email = cfg["email"]
+    password = read_password(email, cfg)
+    out = Path(cfg["output_dir"]).expanduser()
+    out.mkdir(parents=True, exist_ok=True)
+    profile = Path(cfg.get("profile_dir") or DEFAULT_PROFILE)
+    profile.mkdir(parents=True, exist_ok=True)
+    headful = bool(cfg.get("headful", bool(os.environ.get("DISPLAY"))))
+
+    mode = "ALLE Kassenbons" if all_bons else "nur NEUE Kassenbons"
+    print(f"\n[*] Modus: {mode}")
+    print(f"[*] Starte Chrome ({'sichtbar' if headful else 'headless'}) ...")
+    port = free_port()
+    proc = start_chrome(find_chrome(), profile, headful, port)
+    try:
+        cdp = connect_chrome(port)
+        try:
+            login(cdp, lambda: email, lambda: password, headful, out / "debug")
+            s = session_from_browser(cdp)
+            download(s, out, limit=0, only_html=False, skip_existing=not all_bons)
+        finally:
+            cdp.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    input("\n[Enter] zum Fortfahren ...")
+
+
+def guided_main() -> None:
+    cfg = load_config()
+    while True:
+        print_guided_header(cfg)
+        print("\n  1) Erste Einrichtung")
+        print("  2) Alle Kassenbons abrufen")
+        print("  3) Neue Kassenbons abrufen")
+        print("  0) Beenden")
+        choice = ask_choice("\nAuswahl", {"0", "1", "2", "3"})
+        if choice == "0":
+            print("Bis bald.")
+            return
+        if choice == "1":
+            setup_menu(cfg)
+            continue
+        if not guided_ready(cfg):
+            input("\n[Enter] zum Fortfahren ...")
+            continue
+        try:
+            run_guided_fetch(cfg, all_bons=(choice == "2"))
+        except Exception as exc:
+            print(f"\n[!] Abruf fehlgeschlagen: {exc}")
+            input("[Enter] zum Fortfahren ...")
 
 
 # --------------------------------------------------------------------------- #
@@ -544,7 +763,8 @@ def main() -> None:
 
 if __name__ == "__main__":
     try:
-        main()
+        # Ohne Argumente -> geführter Modus; mit Argumenten -> klassische CLI
+        guided_main() if len(sys.argv) == 1 else main()
     except KeyboardInterrupt:
         print("\nAbgebrochen.")
         sys.exit(130)
