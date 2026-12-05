@@ -1,0 +1,176 @@
+%PDF-1.3
+%‚„œ”
+1 0 obj
+<<
+/PageMode /UseNone
+/Pages 2 0 R
+/Type /Catalog
+/Names 12 0 R
+>>
+endobj
+2 0 obj
+<<
+/Count 1
+/Kids [ 3 0 R ]
+/Type /Pages
+>>
+endobj
+3 0 obj
+<<
+/Contents 4 0 R
+/MediaBox [ 0 0 595.2756 841.8898 ]
+/Parent 2 0 R
+/Resources <<
+/Font 5 0 R
+/ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+>>
+/Rotate 0
+/Trans <<
+>>
+/Type /Page
+>>
+endobj
+4 0 obj
+<<
+/Filter [ /ASCII85Decode /FlateDecode ]
+/Length 395
+>>
+stream
+GauI3_,#\;'ZTV=/)F,4@S9@.]h(V%e;I@']@:!'S8`ukc2N"s=]U:&X>BC/&9qo=hu!180d(i%r]Vh5;@-u;(iTU5#>@Jlnd[E8l2)(^Xt<!&\p+Z,0lTNIc@oP661SRDD2Fo/=`6BR@GSDPdIi9d"$Qqbk/68%1WhW)=sGj.W>j;'okJlj8\AQc*L/cNpe%dCc$l_a>jF*Y#=?5(I>GHn'%k/>^+(jY7acTT(c/Kb=5-%iTE??ZO:Z!KcKX3IX$RG3B@Xjk(%5Wg_kM]i^(O<&N251WCAp<pOR+]G2BLVYgdI2)KJmX?s'Ps!J&m6KiJ]lPF;MrnWg8`B8O@4&.;IVZ(=c<jq3XlAoZ%ILq9O"Dpd;3,UIt.+kA^tgr:\rTncd^C"?-~>
+endstream
+endobj
+5 0 obj
+<<
+/F1 6 0 R
+/F2 7 0 R
+/F3 8 0 R
+>>
+endobj
+6 0 obj
+<<
+/BaseFont /Helvetica
+/Encoding /WinAnsiEncoding
+/Name /F1
+/Subtype /Type1
+/Type /Font
+>>
+endobj
+7 0 obj
+<<
+/BaseFont /Courier
+/Encoding /WinAnsiEncoding
+/Name /F2
+/Subtype /Type1
+/Type /Font
+>>
+endobj
+8 0 obj
+<<
+/BaseFont /Courier-Bold
+/Encoding /WinAnsiEncoding
+/Name /F3
+/Subtype /Type1
+/Type /Font
+>>
+endobj
+9 0 obj
+<<
+/Author (Lidl)
+/CreationDate (D\07220261205151820\05300\04700\047)
+/Creator (ReportLab PDF Library \055 www\056reportlab\056com)
+/Keywords ()
+/ModDate (D\07220261205151820\05300\04700\047)
+/Producer (ReportLab PDF Library \055 www\056reportlab\056com)
+/Subject (unspecified)
+/Title (Lidl Kassenbon DEMO\05520261205\055001)
+/Trapped /False
+>>
+endobj
+10 0 obj
+<<
+/Type /EmbeddedFile
+/Length 1755
+>>
+stream
+<?xml version="1.0" encoding="UTF-8"?>
+<rsm:CrossIndustryInvoice xmlns:ram="urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100" xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100" xmlns:udt="urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100">
+  <rsm:ExchangedDocumentContext>
+    <ram:GuidelineSpecifiedDocumentContextParameter>
+      <ram:ID>urn:factur-x.eu:1p0:basic</ram:ID>
+    </ram:GuidelineSpecifiedDocumentContextParameter>
+  </rsm:ExchangedDocumentContext>
+  <rsm:ExchangedDocument>
+    <ram:ID>DEMO-20261205-001</ram:ID>
+    <ram:TypeCode>380</ram:TypeCode>
+    <ram:IssueDateTime>
+      <udt:DateTimeString format="102">20261205101500</udt:DateTimeString>
+    </ram:IssueDateTime>
+  </rsm:ExchangedDocument>
+  <rsm:SupplyChainTradeTransaction>
+    <rsm:ApplicableHeaderTradeAgreement>
+      <rsm:SellerTradeParty>
+        <ram:Name>Lidl Teststadt</ram:Name>
+        <ram:PostalTradeAddress>
+          <ram:PostcodeCode>12345</ram:PostcodeCode>
+          <ram:CityName>Teststadt</ram:CityName>
+          <ram:StreetName>Musterweg 1</ram:StreetName>
+          <ram:CountryID>DE</ram:CountryID>
+        </ram:PostalTradeAddress>
+      </rsm:SellerTradeParty>
+    </rsm:ApplicableHeaderTradeAgreement>
+    <rsm:ApplicableHeaderTradeSettlement>
+      <ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>
+      <ram:ApplicableTradeSettlementHeaderMonetarySummation>
+        <ram:GrandTotalAmount currencyID="EUR">4.96</ram:GrandTotalAmount>
+        <ram:DuePayableAmount currencyID="EUR">4.96</ram:DuePayableAmount>
+      </ram:ApplicableTradeSettlementHeaderMonetarySummation>
+    </rsm:ApplicableHeaderTradeSettlement>
+  </rsm:SupplyChainTradeTransaction>
+</rsm:CrossIndustryInvoice>
+endstream
+endobj
+11 0 obj
+<<
+/Type /Filespec
+/F (factur\055x\056xml)
+/EF <<
+/F 10 0 R
+>>
+>>
+endobj
+12 0 obj
+<<
+/EmbeddedFiles 13 0 R
+>>
+endobj
+13 0 obj
+<<
+/Names [ (factur\055x\056xml) 11 0 R ]
+>>
+endobj
+xref
+0 14
+0000000000 65535 f 
+0000000015 00000 n 
+0000000097 00000 n 
+0000000156 00000 n 
+0000000355 00000 n 
+0000000841 00000 n 
+0000000892 00000 n 
+0000000999 00000 n 
+0000001104 00000 n 
+0000001214 00000 n 
+0000001574 00000 n 
+0000003402 00000 n 
+0000003484 00000 n 
+0000003528 00000 n 
+trailer
+<<
+/Size 14
+/Root 1 0 R
+/Info 9 0 R
+/ID [ <d62dea9889b5052b676d27c69d4f5679> <d62dea9889b5052b676d27c69d4f5679> ]
+>>
+startxref
+3589
+%%EOF
