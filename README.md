@@ -46,11 +46,22 @@ Der erste Abruf übernimmt die Default-Einstellungen automatisch und speichert s
 **Alle Kassenbons abrufen** lädt die komplette Historie neu. **Neue Kassenbons abrufen**
 überspringt Bons, die lokal schon in irgendeinem Format als `<id>.*` vorhanden sind.
 
-Beim Abruf öffnet sich Chrome (sichtbar, falls ein Display vorhanden ist – sonst headless).
-Die Session bleibt in `~/.local/share/lidl-plus/chrome-profile` erhalten, sodass spätere
-Läufe meist ohne erneuten Login auskommen. Falls Lidl einen Bestätigungscode per E-Mail/SMS
-verlangt, fragt das Skript in der Konsole danach. Bei CAPTCHA oder Google-/Apple-Login
-einfach im sichtbaren Fenster anmelden.
+## Session & Login (silent)
+
+Nach dem ersten Login werden die Browser-Cookies in
+`~/.config/lidl-plus/session.json` gespeichert (chmod 600). Bei jedem weiteren Start
+wird zuerst die API mit diesen Cookies geprüft:
+
+- **Session gültig:** Es wird **gar kein Browser gestartet** – der Abruf läuft komplett
+  still im Hintergrund.
+- **Session abgelaufen (401/403):** Es wird **headless** (ohne Fenster) Chrome gestartet
+  und erneut angemeldet; danach werden die Cookies wieder gespeichert.
+
+Falls Lidl einen Bestätigungscode per E-Mail/SMS verlangt, fragt das Skript in der Konsole
+danach. Nur falls eine CAPTCHA- oder Google-/Apple-Abfrage kommt, kannst du in
+`~/.config/lidl-plus/config.json` vorübergehend `"headful": true` setzen, um das
+Browserfenster zu sehen. Standard ist immer headless. Zusätzlich bleibt ein Chrome-Profil
+unter `~/.local/share/lidl-plus/chrome-profile` erhalten.
 
 ## Beträge
 
@@ -85,7 +96,7 @@ python3 lidl_bon_fetch.py --only-html  # nur Bons mit digitalem Bon
 | `--email`, `--password` | Zugangsdaten (besser: Env-Variablen `LIDL_EMAIL` / `LIDL_PASSWORD`) |
 | `--out DIR` | Ausgabeordner (default `bons`) |
 | `--profile DIR` | Chrome-Profil (default `.chrome-profile`) |
-| `--headful` | Chromefenster anzeigen |
+| `--headful` | Nur im Notfall: Browserfenster anzeigen |
 | `--limit N` | Nur die ersten N Bons laden |
 | `--only-html` | Nur Bons mit digitalem HTML-Bon |
 | `--format {pdf,json,html,txt}` | Exportformat; ohne Angabe JSON+HTML+TXT |

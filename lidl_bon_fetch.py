@@ -55,6 +55,12 @@ UA = (
 COUNTRY = "DE"
 LANGUAGE = "de-DE"
 
+CONFIG_DIR = Path.home() / ".config" / "lidl-plus"
+CONFIG_FILE = CONFIG_DIR / "config.json"
+SESSION_FILE = CONFIG_DIR / "session.json"
+KEYRING_SERVICE = "lidl-plus"
+DEFAULT_PROFILE = Path.home() / ".local" / "share" / "lidl-plus" / "chrome-profile"
+
 
 # --------------------------------------------------------------------------- #
 # Chrome DevTools Protocol (minimal, nur das was wir brauchen)
@@ -354,6 +360,126 @@ def session_from_browser(cdp: CDP) -> requests.Session:
         "Accept-Language": "de-DE,de;q=0.9",
         "Referer": HISTORY_URL,
     })
+    return s
+
+
+def save_session(s: requests.Session) -> None:
+    """Session-Cookies lokal speichern (chmod 600, nur für diesen User lesbar)."""
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    cookies = []
+    for c in s.cookies:
+        item = {
+            "name": c.name,
+            "value": c.value,
+            "domain": c.domain,
+            "path": c.path or "/",
+            "secure": bool(c.secure),
+        }
+        if c.expires and c.expires > 0:
+            item["expires"] = c.expires
+        cookies.append(item)
+    SESSION_FILE.write_text(json.dumps({
+        "cookies": cookies,
+        "saved_at": time.time(),
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.chmod(SESSION_FILE, 0o600)
+
+
+def load_session() -> requests.Session | None:
+    if not SESSION_FILE.exists():
+        return None
+    try:
+        data = json.loads(SESSION_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    s = requests.Session()
+    for c in data.get("cookies", []):
+        kwargs = {"domain": c.get("domain", ""), "path": c.get("path", "/")}
+        if c.get("secure"):
+            kwargs["secure"] = True
+        if c.get("expires") and c["expires"] > 0:
+            kwargs["expires"] = c["expires"]
+        s.cookies.set(c["name"], c["value"], **kwargs)
+    s.headers.update({
+        "User-Agent": UA,
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "de-DE,de;q=0.9",
+        "Referer": HISTORY_URL,
+    })
+    return s
+
+
+def session_alive(s: requests.Session) -> bool:
+    """Nur wenn die API antwortet, ist die Session noch gültig."""
+    try:
+        r = s.get(TICKETS_API, params={"country": COUNTRY, "page": 1}, timeout=15)
+    except requests.RequestException:
+        return False
+    if r.status_code in (401, 403):
+        return False
+    try:
+        r.raise_for_status()
+        r.json()
+    except (requests.RequestException, ValueError):
+        return False
+    return True
+
+
+def set_browser_cookies(cdp: CDP, s: requests.Session) -> None:
+    """Gespeicherte Session in einen frischen (headless) Browser übernehmen."""
+    cdp.call("Network.enable")
+    cookies = []
+    for c in s.cookies:
+        item = {
+            "name": c.name,
+            "value": c.value,
+            "domain": c.domain,
+            "path": c.path or "/",
+            "secure": bool(c.secure),
+        }
+        if c.expires and c.expires > 0:
+            item["expires"] = c.expires
+        cookies.append(item)
+    cdp.call("Network.setCookies", {"cookies": cookies})
+
+
+def get_session(
+    cfg: dict,
+    get_email: Callable[[], str],
+    get_password: Callable[[], str],
+    headful: bool,
+    debug_dir: Path,
+    chrome_path: str | None = None,
+) -> requests.Session:
+    """Gespeicherte Session nutzen; nur bei Ablauf still im Headless-Chrome neu anmelden."""
+    s = load_session()
+    if s is not None and session_alive(s):
+        print("[+] Gespeicherte Session gültig – kein Login nötig.")
+        return s
+
+    print("[*] Session fehlt oder abgelaufen – starte Login (ohne Browserfenster) ...")
+    profile = Path(cfg.get("profile_dir") or DEFAULT_PROFILE)
+    profile.mkdir(parents=True, exist_ok=True)
+    port = free_port()
+    proc = start_chrome(chrome_path or find_chrome(), profile, headful, port)
+    try:
+        cdp = connect_chrome(port)
+        try:
+            login(cdp, get_email, get_password, headful, debug_dir)
+            s = session_from_browser(cdp)
+        finally:
+            cdp.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+    if not session_alive(s):
+        raise RuntimeError("Login lief durch, aber die API ist weiterhin nicht autorisiert.")
+    save_session(s)
+    print("[+] Neue Session gespeichert.")
     return s
 
 
@@ -680,12 +806,6 @@ def download_single_urls(
 # --------------------------------------------------------------------------- #
 # Geführter Modus: Konfiguration + Menü
 # --------------------------------------------------------------------------- #
-CONFIG_DIR = Path.home() / ".config" / "lidl-plus"
-CONFIG_FILE = CONFIG_DIR / "config.json"
-KEYRING_SERVICE = "lidl-plus"
-DEFAULT_PROFILE = Path.home() / ".local" / "share" / "lidl-plus" / "chrome-profile"
-
-
 def default_download_dir() -> Path:
     """XDG-Downloadordner, sonst ~/Downloads."""
     try:
@@ -872,9 +992,7 @@ def run_guided_fetch(cfg: dict, all_bons: bool) -> None:
     out = effective_output_dir(cfg)
     fmt = effective_format(cfg)
     out.mkdir(parents=True, exist_ok=True)
-    profile = Path(cfg.get("profile_dir") or DEFAULT_PROFILE)
-    profile.mkdir(parents=True, exist_ok=True)
-    headful = bool(cfg.get("headful", bool(os.environ.get("DISPLAY"))))
+    headful = bool(cfg.get("headful", False))  # nur im Notfall, z. B. CAPTCHA
 
     # Beim ersten Lauf die Default-Einstellungen übernehmen
     if not cfg.get("output_dir") or not cfg.get("export_format"):
@@ -884,24 +1002,9 @@ def run_guided_fetch(cfg: dict, all_bons: bool) -> None:
 
     mode = "ALLE Kassenbons" if all_bons else "nur NEUE Kassenbons"
     print(f"\n[*] Modus: {mode} | Format: {FORMAT_NAMES.get(fmt, fmt)} | Pfad: {out}")
-    print(f"[*] Starte Chrome ({'sichtbar' if headful else 'headless'}) ...")
-    port = free_port()
-    proc = start_chrome(find_chrome(), profile, headful, port)
-    try:
-        cdp = connect_chrome(port)
-        try:
-            login(cdp, lambda: email, lambda: password, headful, out / "debug")
-            s = session_from_browser(cdp)
-            download(s, out, limit=0, only_html=False,
-                     skip_existing=not all_bons, fmt=fmt)
-        finally:
-            cdp.close()
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+    s = get_session(cfg, lambda: email, lambda: password, headful, out / "debug")
+    download(s, out, limit=0, only_html=False,
+             skip_existing=not all_bons, fmt=fmt)
     input("\n[Enter] zum Fortfahren ...")
 
 
@@ -941,7 +1044,7 @@ def main() -> None:
     p.add_argument("--profile", type=Path, default=Path(".chrome-profile"),
                    help="Chrome-Profil für persistente Session")
     p.add_argument("--headful", action="store_true",
-                   help="Chrome-Fenster anzeigen (bei CAPTCHA / externem Login nötig)")
+                   help="Nur im Notfall: Chromefenster anzeigen (CAPTCHA / externer Login)")
     p.add_argument("--limit", type=int, default=0, help="Nur N Bons laden (0 = alle)")
     p.add_argument("--only-html", action="store_true", help="Nur Bons mit HTML-Druck laden")
     p.add_argument("--format", choices=("pdf", "json", "html", "txt"), default=None,
@@ -954,10 +1057,7 @@ def main() -> None:
     args = p.parse_args()
 
     args.out.mkdir(parents=True, exist_ok=True)
-    chrome = args.chrome or find_chrome()
-    port = free_port()
-    args.profile.mkdir(parents=True, exist_ok=True)
-
+    cfg = {"profile_dir": str(args.profile)}
     cached: dict[str, str] = {}
 
     def get_email() -> str:
@@ -974,38 +1074,41 @@ def main() -> None:
             )
         return cached["password"]
 
-    proc = start_chrome(chrome, args.profile, args.headful, port)
-    try:
-        cdp = connect_chrome(port)
+    s = get_session(cfg, get_email, get_password, args.headful,
+                    args.out / "debug", chrome_path=args.chrome)
+
+    if args.check:
+        r = s.get(TICKETS_API, params={"country": COUNTRY, "page": 1}, timeout=25)
+        r.raise_for_status()
+        data = r.json()
+        items = data if isinstance(data, list) else (
+            data.get("items") if isinstance(data, dict) else None
+        )
+        count = len(items) if isinstance(items, list) else 0
+        total = data.get("totalCount") if isinstance(data, dict) else None
+        print(f"[✓] API-Test OK: {count} Bons auf Seite 1"
+              + (f", gesamt {total}" if total else ""))
+        return
+
+    if args.url:
+        port = free_port()
+        proc = start_chrome(args.chrome or find_chrome(), args.profile,
+                            args.headful, port)
         try:
-            login(cdp, get_email, get_password, args.headful, args.out / "debug")
-            s = session_from_browser(cdp)
-
-            if args.check:
-                r = s.get(TICKETS_API, params={"country": COUNTRY, "page": 1}, timeout=25)
-                r.raise_for_status()
-                data = r.json()
-                items = data if isinstance(data, list) else (
-                    data.get("items") if isinstance(data, dict) else None
-                )
-                count = len(items) if isinstance(items, list) else 0
-                total = data.get("totalCount") if isinstance(data, dict) else None
-                print(f"[✓] API-Test OK: {count} Bons auf Seite 1"
-                      + (f", gesamt {total}" if total else ""))
-                return
-
-            if args.url:
+            cdp = connect_chrome(port)
+            try:
+                set_browser_cookies(cdp, s)
                 download_single_urls(cdp, s, args.out, args.url, fmt=args.format)
-            else:
-                download(s, args.out, args.limit, args.only_html, fmt=args.format)
+            finally:
+                cdp.close()
         finally:
-            cdp.close()
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+    else:
+        download(s, args.out, args.limit, args.only_html, fmt=args.format)
 
 
 if __name__ == "__main__":
